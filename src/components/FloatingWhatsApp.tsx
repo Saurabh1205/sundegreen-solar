@@ -1,5 +1,6 @@
 "use client"
 import { useEffect, useState, useRef } from 'react'
+import { usePathname } from 'next/navigation'
 
 interface ChatMessage {
   id: string
@@ -11,6 +12,8 @@ interface ChatMessage {
 }
 
 export default function FloatingWhatsApp() {
+  const pathname = usePathname()
+  const isAdminRoute = pathname?.startsWith('/admin') ?? false
   const [isOpen, setIsOpen] = useState(false)
   const [isVisible, setIsVisible] = useState(false)
   const [message, setMessage] = useState<string>('')
@@ -198,10 +201,10 @@ export default function FloatingWhatsApp() {
     window.open(url, '_blank', 'noopener,noreferrer')
   }
 
-  if (!isVisible) return null
+  if (isAdminRoute || !isVisible) return null
 
   return (
-    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 font-sans select-none">
+    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 font-sans select-none print:hidden">
       {/* WhatsApp Live Chat Modal Window (Matching Reference Image) */}
       {isOpen ? (
         <div 

@@ -12,7 +12,7 @@ export default async function Footer() {
   const tagline = config.footerTagline ?? 'Empowering India with clean, sustainable solar energy solutions for homes, businesses, and industries.'
 
   return (
-    <footer className="bg-gray-900 text-gray-100">
+    <footer className="bg-gray-900 text-gray-100 print:hidden">
       {/* Main Footer */}
       <div className="py-16 md:py-24">
         <div className="container">

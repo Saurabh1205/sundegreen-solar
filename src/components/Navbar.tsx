@@ -10,6 +10,7 @@ export default function Navbar() {
   const pathname = usePathname()
 
   const isHome = pathname === '/'
+  const isAdminRoute = pathname?.startsWith('/admin') ?? false
   const shouldShowSolid = !isHome || isScrolled
 
   useEffect(() => {
@@ -21,10 +22,7 @@ export default function Navbar() {
   }, [])
 
   return (
-    <header className={`fixed top-0 left-0 right-0 w-full z-40 transition-all duration-300 ${shouldShowSolid
-      ? 'bg-white shadow-md'
-      : 'bg-transparent shadow-none'
-      }`}>
+    <header className={`${isAdminRoute ? 'relative bg-white shadow-sm' : `fixed top-0 left-0 right-0 ${shouldShowSolid ? 'bg-white shadow-md' : 'bg-transparent shadow-none'}`} w-full z-40 transition-all duration-300 print:hidden`}>
       <div className="container flex items-center justify-between py-4 md:py-5">
         {/* Logo */}
         <Link href="/" className="flex items-center flex-shrink-0">

@@ -827,7 +827,7 @@ export default function AdminDashboard() {
   // ── Login Gate ────────────────────────────────────────────────────────────
   if (!authenticated) {
     return (
-      <main className="min-h-screen bg-gradient-to-br from-gray-900 via-green-950 to-gray-900 flex items-center justify-center px-4">
+      <main className="min-h-[calc(100vh-80px)] bg-gradient-to-br from-gray-900 via-green-950 to-gray-900 flex items-center justify-center px-4 py-12">
         <div className="bg-white/10 backdrop-blur-md rounded-2xl p-8 w-full max-w-sm border border-white/20 shadow-2xl">
           <div className="text-center mb-8">
             <div className="text-5xl mb-4">🔐</div>
@@ -859,94 +859,90 @@ export default function AdminDashboard() {
     )
   }
 
+  const activePipelineCount = leads.filter(l => !l.status || l.status !== 'Billed').length
+
+  const adminTabs: Array<{
+    id: Tab
+    label: string
+    mobileLabel: string
+    icon: typeof User
+    badge?: number
+    resetLeadSelection?: boolean
+  }> = [
+    { id: 'leads', label: 'Installation Pipeline', mobileLabel: 'Pipeline', icon: User, badge: activePipelineCount, resetLeadSelection: true },
+    { id: 'quotations', label: 'Quotations (Offers)', mobileLabel: 'Quotes', icon: FileCode },
+    { id: 'catalog', label: 'Catalog Templates', mobileLabel: 'Catalog', icon: Layers },
+    { id: 'invoices', label: 'Invoices', mobileLabel: 'Invoices', icon: FileText },
+    { id: 'reports', label: 'Reports & P&L', mobileLabel: 'Reports', icon: TrendingUp },
+    { id: 'import', label: 'CMS Excel Import', mobileLabel: 'Import', icon: FileSpreadsheet },
+  ]
+
   return (
     <main className="min-h-screen bg-gray-50 flex flex-col font-sans">
-      {/* Top Navbar */}
-      <header className="bg-gradient-to-r from-green-700 to-green-600 shadow-lg text-white sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 py-4 flex flex-col sm:flex-row justify-between items-center gap-4 text-center sm:text-left">
-          <div className="flex items-center gap-3">
-            <span className="text-3xl">🌞</span>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">Sun Degreen Solar</h1>
-              <p className="text-xs text-green-100 font-medium">Business Admin & Billing Control Center</p>
+      {/* Unified Sticky Admin Header & Toolbar */}
+      <div className="sticky top-0 z-30 shadow-md">
+        <header className="bg-gradient-to-r from-green-700 to-green-600 text-white">
+          <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <span className="text-2xl sm:text-3xl shrink-0">🌞</span>
+              <div className="min-w-0">
+                <h1 className="text-base! sm:text-xl! font-bold tracking-tight truncate">Sun Degreen Solar</h1>
+                <p className="hidden sm:block text-xs text-green-100 font-medium">Business Admin & Billing Control Center</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <span className="text-[11px] sm:text-xs bg-green-800 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full border border-green-500 flex items-center gap-1.5 font-semibold">
+                <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse shrink-0"></span>
+                <span className="sm:hidden">Live</span>
+                <span className="hidden sm:inline">Live Firebase Mode</span>
+              </span>
+              <button
+                onClick={handleLogout}
+                className="flex items-center gap-1 sm:gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-2.5 sm:px-3 py-1.5 rounded-lg transition-all"
+              >
+                <LogOut size={14} /> <span>Logout</span>
+              </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <span className="text-xs bg-green-800 px-3 py-1.5 rounded-full border border-green-500 flex items-center gap-1 font-semibold">
-              <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse"></span>
-              Live Firebase Mode
-            </span>
-            <button
-              onClick={handleLogout}
-              className="flex items-center gap-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg transition-all"
-            >
-              <LogOut size={14} /> Logout
-            </button>
-          </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Navigation Tabs */}
-      <nav className="bg-white border-b border-gray-200 sticky top-[72px] z-20 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 flex gap-1 sm:gap-4 overflow-x-auto">
-          <button
-            onClick={() => { setActiveTab('leads'); setSelectedLeadDetails(null) }}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'leads' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <User size={16} /> Installation Pipeline
-            {leads.filter(l => !l.status || l.status !== 'Billed').length > 0 && (
-              <span className="bg-orange-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                {leads.filter(l => !l.status || l.status !== 'Billed').length}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('quotations')}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'quotations' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <FileCode size={16} /> Quotations (Offers)
-          </button>
-          <button
-            onClick={() => setActiveTab('catalog')}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'catalog' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <Layers size={16} /> Catalog Templates
-          </button>
-          <button
-            onClick={() => setActiveTab('invoices')}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'invoices' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <FileText size={16} /> Invoices
-          </button>
-          <button
-            onClick={() => setActiveTab('reports')}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'reports' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <TrendingUp size={16} /> Reports & P&L
-          </button>
-          <button
-            onClick={() => setActiveTab('import')}
-            className={`py-4 px-3 font-semibold border-b-2 text-sm flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'import' ? 'border-green-600 text-green-700' : 'border-transparent text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <FileSpreadsheet size={16} /> CMS Excel Import
-          </button>
-        </div>
-      </nav>
+        {/* Responsive Admin Toolbar (3x2 grid on mobile so all tools stay visible, single scrollable row on sm+) */}
+        <nav aria-label="Admin sections" className="bg-white border-b border-gray-200">
+          <div className="max-w-7xl mx-auto px-2 sm:px-4 grid grid-cols-3 sm:flex sm:flex-nowrap sm:gap-2 md:gap-4 sm:overflow-x-auto">
+            {adminTabs.map(tab => {
+              const Icon = tab.icon
+              const isActive = activeTab === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(tab.id)
+                    if (tab.resetLeadSelection) setSelectedLeadDetails(null)
+                  }}
+                  className={`py-2.5 sm:py-3.5 px-1.5 sm:px-3 font-semibold border-b-2 text-[11px] sm:text-sm flex items-center justify-center sm:justify-start gap-1 sm:gap-1.5 transition whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'border-green-600 text-green-700 bg-green-50/70 sm:bg-transparent'
+                      : 'border-transparent text-gray-500 hover:text-gray-900'
+                  }`}
+                >
+                  <Icon size={15} className="shrink-0" />
+                  <span className="sm:hidden truncate">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
+                  {typeof tab.badge === 'number' && tab.badge > 0 && (
+                    <span className="bg-orange-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none">
+                      {tab.badge}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </nav>
+      </div>
 
       {/* Main Content Area */}
-      <div className="flex-1 max-w-7xl w-full mx-auto px-4 py-8">
+      <div className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-6 sm:py-8">
         
         {/* LEADS & TIMELINE PIPELINE TAB */}
         {activeTab === 'leads' && (
@@ -980,7 +976,7 @@ export default function AdminDashboard() {
 
             {/* Split Screen pipeline list */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
-              <div className={`lg:col-span-${selectedLeadDetails ? '2' : '3'} space-y-4`}>
+              <div className={`${selectedLeadDetails ? 'lg:col-span-2' : 'lg:col-span-3'} space-y-4`}>
                 {loadingLeads ? (
                   <div className="text-center py-12 bg-white rounded-xl shadow-sm border border-gray-200">
                     <span className="inline-block w-8 h-8 border-4 border-green-500 border-t-transparent rounded-full animate-spin"></span>
@@ -1062,7 +1058,7 @@ export default function AdminDashboard() {
 
               {/* Detail drawer column */}
               {selectedLeadDetails && (
-                <div className="bg-white rounded-xl border border-gray-200 shadow-lg p-6 space-y-6 lg:sticky lg:top-[150px]">
+                <div className="bg-white rounded-xl border border-gray-200 shadow-lg p-6 space-y-6 lg:sticky lg:top-[132px]">
                   <div className="flex justify-between items-center border-b border-gray-100 pb-3">
                     <div>
                       <h3 className="font-bold text-lg text-gray-900 font-sans">Project Specs</h3>
@@ -1721,16 +1717,16 @@ export default function AdminDashboard() {
 
       {/* 2. Billing Wizard */}
       {billingModalLead && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-2xl w-full max-w-5xl overflow-hidden border border-gray-100 shadow-2xl animate-scale-up my-8">
-            <div className="bg-gradient-to-r from-green-700 to-green-600 text-white p-6 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-2xl w-full max-w-5xl overflow-hidden border border-gray-100 shadow-2xl animate-scale-up my-4 sm:my-8">
+            <div className="bg-gradient-to-r from-green-700 to-green-600 text-white p-4 sm:p-6 flex justify-between items-center">
               <div>
-                <h3 className="text-xl font-bold">Billing Wizard & Invoice Generator</h3>
+                <h3 className="text-lg sm:text-xl font-bold">Billing Wizard & Invoice Generator</h3>
                 <p className="text-xs text-green-100 mt-1">Generating Tax Invoice for: {billingModalLead.name}</p>
               </div>
               <button onClick={() => setBillingModalLead(null)} className="text-white/80 hover:text-white"><X size={24} /></button>
             </div>
-            <form onSubmit={submitBilling} className="p-6 space-y-6 overflow-y-auto max-h-[80vh]">
+            <form onSubmit={submitBilling} className="p-4 sm:p-6 space-y-6 overflow-y-auto max-h-[82vh]">
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-gray-50 p-4 rounded-xl border border-gray-200">
                 <div>
                   <label className="block text-xs font-bold text-gray-500 uppercase mb-1">Invoice Number</label>
@@ -1760,7 +1756,7 @@ export default function AdminDashboard() {
                   <button type="button" onClick={addBillingItem} className="flex items-center gap-1 bg-green-50 text-green-700 border border-green-200 hover:bg-green-100 text-xs font-bold px-3 py-1.5 rounded-lg transition"><PlusCircle size={14} /> Add Item Row</button>
                 </div>
                 <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
-                  <table className="w-full border-collapse">
+                  <table className="w-full min-w-[780px] border-collapse">
                     <thead>
                       <tr className="bg-gray-100 text-left text-xs font-bold text-gray-500 uppercase border-b border-gray-200">
                         <th className="p-3 w-1/4">Catalog Template / Item Name</th>
@@ -1902,17 +1898,17 @@ export default function AdminDashboard() {
 
       {/* 4. Manual Quotation Wizard Modal */}
       {isQuotationModalOpen && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-2xl w-full max-w-4xl overflow-hidden border border-gray-100 shadow-2xl animate-scale-up my-8">
-            <div className="bg-gradient-to-r from-green-700 to-green-600 text-white p-6 flex justify-between items-center">
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 z-50 overflow-y-auto">
+          <div className="bg-white rounded-2xl w-full max-w-4xl overflow-hidden border border-gray-100 shadow-2xl animate-scale-up my-4 sm:my-8">
+            <div className="bg-gradient-to-r from-green-700 to-green-600 text-white p-4 sm:p-6 flex justify-between items-center">
               <div>
-                <h3 className="text-xl font-bold">Manual Quotation Wizard</h3>
+                <h3 className="text-lg sm:text-xl font-bold">Manual Quotation Wizard</h3>
                 <p className="text-xs text-green-100 mt-1">Configure pricing packages and terms for client offers.</p>
               </div>
               <button onClick={() => setIsQuotationModalOpen(false)} className="text-white/80 hover:text-white"><X size={24} /></button>
             </div>
             
-            <form onSubmit={submitQuotation} className="p-6 space-y-6 overflow-y-auto max-h-[80vh]">
+            <form onSubmit={submitQuotation} className="p-4 sm:p-6 space-y-6 overflow-y-auto max-h-[82vh]">
               {/* Customer Metadata */}
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 bg-gray-50 p-4 rounded-xl border border-gray-200">
                 <div>
@@ -2002,7 +1998,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="border border-gray-200 rounded-xl overflow-hidden shadow-sm overflow-x-auto">
-                  <table className="w-full border-collapse">
+                  <table className="w-full min-w-[620px] border-collapse">
                     <thead>
                       <tr className="bg-gray-100 text-left text-xs font-bold text-gray-500 uppercase border-b border-gray-200">
                         <th className="p-3 w-1/3">Catalog Template / Product Description</th>
