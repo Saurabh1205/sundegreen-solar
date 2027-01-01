@@ -1,80 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '../../../../lib/firebase'
-import { collection, getDocs, doc, setDoc, updateDoc } from 'firebase/firestore'
 import { Invoice, InvoiceItem, ConsultationEntry } from '../../../../types'
-import { promises as fs } from 'fs'
-import path from 'path'
+import {
+  formatFirestoreErrorMessage,
+  getMissingFirebaseConfigError,
+  hasAnyFirebaseConfig,
+  isServerlessRuntime,
+  listFirestoreCollection,
+  readLocalJsonFile,
+  setFirestoreDocument,
+  updateFirestoreDocument,
+  writeLocalJsonFile,
+} from '../../../../lib/serverStorage'
 
 const ADMIN_PIN = process.env.ADMIN_IMPORT_PIN || 'sundegreen2024'
-
-const hasFirebaseConfig = () => {
-  return !!(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID !== "sundegreen-solar"
-  )
-}
-
-// Local file helpers for Invoices
-async function readLocalInvoices(): Promise<Invoice[]> {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'invoices.json')
-  try {
-    await fs.mkdir(dataDir, { recursive: true })
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw || '[]')
-  } catch (e) {
-    return []
-  }
-}
-
-async function writeLocalInvoices(data: Invoice[]) {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'invoices.json')
-  await fs.mkdir(dataDir, { recursive: true })
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8')
-}
-
-// Local file helpers for Consultations (leads)
-async function readLocalConsultations(): Promise<ConsultationEntry[]> {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'consultations.json')
-  try {
-    await fs.mkdir(dataDir, { recursive: true })
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw || '[]')
-  } catch (e) {
-    return []
-  }
-}
-
-async function writeLocalConsultations(data: ConsultationEntry[]) {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'consultations.json')
-  await fs.mkdir(dataDir, { recursive: true })
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8')
-}
+const INVOICES_FILE = 'invoices.json'
+const CONSULTATIONS_FILE = 'consultations.json'
 
 export async function GET() {
   try {
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const fetchPromise = getDocs(collection(db, 'invoices'))
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore invoices fetch timeout')), 3000)
-        )
-        const querySnapshot = await Promise.race([fetchPromise, timeoutPromise])
-        const invoices = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }))
+        const invoices = await listFirestoreCollection<Invoice>('invoices')
         return NextResponse.json(invoices)
       } catch (dbErr) {
-        console.warn("Firestore invoices fetch failed, falling back to local file:", dbErr)
+        console.warn('Firestore invoices fetch failed, falling back to local file:', dbErr)
       }
     }
 
-    const invoices = await readLocalInvoices()
+    const invoices = await readLocalJsonFile<Invoice[]>(INVOICES_FILE, [])
     return NextResponse.json(invoices)
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 })
@@ -94,15 +47,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing invoice data' }, { status: 400 })
     }
 
+    const firebaseEnabled = hasAnyFirebaseConfig()
+    if (!firebaseEnabled && isServerlessRuntime()) {
+      return NextResponse.json(
+        { error: getMissingFirebaseConfigError('invoices') },
+        { status: 503 }
+      )
+    }
+
     // Read existing invoices to check length/generate auto invoice number
     let existingInvoices: Invoice[] = []
-    if (hasFirebaseConfig()) {
+    if (firebaseEnabled) {
       try {
-        const snap = await getDocs(collection(db, 'invoices'))
-        existingInvoices = snap.docs.map(d => ({ id: d.id, ...d.data() } as Invoice))
-      } catch {}
+        existingInvoices = await listFirestoreCollection<Invoice>('invoices')
+      } catch (readErr) {
+        if (!invoice.invoiceNo) {
+          if (isServerlessRuntime()) {
+            return NextResponse.json(
+              { error: formatFirestoreErrorMessage('Firestore invoice read', readErr) },
+              { status: 500 }
+            )
+          }
+          existingInvoices = await readLocalJsonFile<Invoice[]>(INVOICES_FILE, [])
+        }
+      }
     } else {
-      existingInvoices = await readLocalInvoices()
+      existingInvoices = await readLocalJsonFile<Invoice[]>(INVOICES_FILE, [])
     }
 
     // Auto-generate invoice number if not provided
@@ -136,7 +106,7 @@ export async function POST(req: NextRequest) {
         cgstRate,
         sgstRate,
         cgstAmount: Number(cgstAmount.toFixed(2)),
-        sgstAmount: Number(sgstAmount.toFixed(2))
+        sgstAmount: Number(sgstAmount.toFixed(2)),
       }
     })
 
@@ -153,19 +123,17 @@ export async function POST(req: NextRequest) {
     const finalTaxableValue = Number((taxableSubtotal - discountAmount).toFixed(2))
 
     // Recompute taxes based on the discounted value proportions
-    // For simplicity and accuracy, we apply the discount proportionally to each item's taxable amount
     let totalCgst = 0
     let totalSgst = 0
-    
+
     processedItems.forEach((item: InvoiceItem) => {
-      // Proportional factor
       const proportion = taxableSubtotal > 0 ? item.amount / taxableSubtotal : 0
       const itemDiscount = discountAmount * proportion
       const itemTaxable = item.amount - itemDiscount
-      
+
       item.cgstAmount = Number(((itemTaxable * item.cgstRate) / 100).toFixed(2))
       item.sgstAmount = Number(((itemTaxable * item.sgstRate) / 100).toFixed(2))
-      
+
       totalCgst += item.cgstAmount
       totalSgst += item.sgstAmount
     })
@@ -177,7 +145,7 @@ export async function POST(req: NextRequest) {
     const grandTotal = Math.round(rawTotal)
     const roundOff = Number((grandTotal - rawTotal).toFixed(2))
 
-    const fullInvoice = {
+    const fullInvoice: Invoice = {
       ...invoice,
       id: invoiceId,
       invoiceNo: generatedInvoiceNo,
@@ -189,42 +157,48 @@ export async function POST(req: NextRequest) {
       roundOff,
       totalAmount: grandTotal,
       totalCostPrice: totalCOGS,
-      createdAt: invoice.createdAt || new Date().toISOString()
+      createdAt: invoice.createdAt || new Date().toISOString(),
     }
 
     // Save Invoice & Update Lead Status in Firestore
-    if (hasFirebaseConfig()) {
+    if (firebaseEnabled) {
       try {
-        // Save invoice
-        const saveInvoicePromise = setDoc(doc(db, 'invoices', invoiceId), fullInvoice)
-        
-        // Update lead status to 'Billed'
-        const leadRef = doc(db, 'consultations', String(invoice.leadId))
-        const updateLeadPromise = updateDoc(leadRef, {
-          status: 'Billed',
-          invoiceNo: generatedInvoiceNo,
-          installedAt: invoice.dated || new Date().toISOString().split('T')[0]
-        })
+        await setFirestoreDocument('invoices', invoiceId, fullInvoice as Record<string, unknown>)
 
-        await Promise.all([saveInvoicePromise, updateLeadPromise])
+        try {
+          await updateFirestoreDocument('consultations', String(invoice.leadId), {
+            status: 'Billed',
+            invoiceNo: generatedInvoiceNo,
+            installedAt: invoice.dated || new Date().toISOString().split('T')[0],
+          })
+        } catch (leadErr) {
+          console.warn('Firestore lead status update skipped/failed after invoice save:', leadErr)
+        }
+
         return NextResponse.json({ success: true, invoice: fullInvoice })
       } catch (dbErr) {
-        console.warn("Firestore invoice save or lead update failed, falling back to local file:", dbErr)
+        console.warn('Firestore invoice save failed:', dbErr)
+        if (isServerlessRuntime()) {
+          return NextResponse.json(
+            { error: formatFirestoreErrorMessage('Firestore invoice save', dbErr) },
+            { status: 500 }
+          )
+        }
       }
     }
 
-    // Fallback: Save local files
-    const localInvoices = await readLocalInvoices()
+    // Local development fallback (never touches read-only /var/task on serverless)
+    const localInvoices = await readLocalJsonFile<Invoice[]>(INVOICES_FILE, [])
     localInvoices.push(fullInvoice)
-    await writeLocalInvoices(localInvoices)
+    await writeLocalJsonFile(INVOICES_FILE, localInvoices)
 
-    const localConsultations = await readLocalConsultations()
+    const localConsultations = await readLocalJsonFile<ConsultationEntry[]>(CONSULTATIONS_FILE, [])
     const leadIndex = localConsultations.findIndex(c => String(c.id) === String(invoice.leadId))
     if (leadIndex > -1) {
       localConsultations[leadIndex].status = 'Billed'
       localConsultations[leadIndex].invoiceNo = generatedInvoiceNo
       localConsultations[leadIndex].installedAt = invoice.dated || new Date().toISOString().split('T')[0]
-      await writeLocalConsultations(localConsultations)
+      await writeLocalJsonFile(CONSULTATIONS_FILE, localConsultations)
     }
 
     return NextResponse.json({ success: true, invoice: fullInvoice })

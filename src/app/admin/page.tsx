@@ -696,7 +696,8 @@ export default function AdminDashboard() {
         setCatalogModalItem(null)
         loadCatalog()
       } else {
-        alert('Failed to save item template')
+        const err = await res.json().catch(() => ({}))
+        alert('Failed to save item template: ' + (err.error || 'Unknown error'))
       }
     } catch (err) {
       alert('Error saving catalog: ' + err)
@@ -712,7 +713,8 @@ export default function AdminDashboard() {
       if (res.ok) {
         loadCatalog()
       } else {
-        alert('Failed to delete item template')
+        const err = await res.json().catch(() => ({}))
+        alert('Failed to delete item template: ' + (err.error || 'Unknown error'))
       }
     } catch (err) {
       alert('Error deleting template: ' + err)

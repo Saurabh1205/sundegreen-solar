@@ -1,60 +1,31 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '../../../../lib/firebase'
-import { collection, getDocs, doc, setDoc } from 'firebase/firestore'
 import { Quotation } from '../../../../types'
-import { promises as fs } from 'fs'
-import path from 'path'
+import {
+  formatFirestoreErrorMessage,
+  getMissingFirebaseConfigError,
+  hasAnyFirebaseConfig,
+  isServerlessRuntime,
+  listFirestoreCollection,
+  readLocalJsonFile,
+  setFirestoreDocument,
+  writeLocalJsonFile,
+} from '../../../../lib/serverStorage'
 
 const ADMIN_PIN = process.env.ADMIN_IMPORT_PIN || 'sundegreen2024'
-
-const hasFirebaseConfig = () => {
-  return !!(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID !== "sundegreen-solar"
-  )
-}
-
-// Local file helpers for Quotations
-async function readLocalQuotations(): Promise<Quotation[]> {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'quotations.json')
-  try {
-    await fs.mkdir(dataDir, { recursive: true })
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw || '[]')
-  } catch (e) {
-    return []
-  }
-}
-
-async function writeLocalQuotations(data: Quotation[]) {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'quotations.json')
-  await fs.mkdir(dataDir, { recursive: true })
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8')
-}
+const QUOTATIONS_FILE = 'quotations.json'
 
 export async function GET() {
   try {
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const fetchPromise = getDocs(collection(db, 'quotations'))
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore quotations fetch timeout')), 3000)
-        )
-        const querySnapshot = await Promise.race([fetchPromise, timeoutPromise])
-        const quotations = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }))
+        const quotations = await listFirestoreCollection<Quotation>('quotations')
         return NextResponse.json(quotations)
       } catch (dbErr) {
-        console.warn("Firestore quotations fetch failed, falling back to local file:", dbErr)
+        console.warn('Firestore quotations fetch failed, falling back to local file:', dbErr)
       }
     }
 
-    const quotations = await readLocalQuotations()
+    const quotations = await readLocalJsonFile<Quotation[]>(QUOTATIONS_FILE, [])
     return NextResponse.json(quotations)
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 })
@@ -74,15 +45,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing quotation data' }, { status: 400 })
     }
 
-    // Read existing quotations to compute sequential Reference No
+    const firebaseEnabled = hasAnyFirebaseConfig()
+    if (!firebaseEnabled && isServerlessRuntime()) {
+      return NextResponse.json(
+        { error: getMissingFirebaseConfigError('quotations') },
+        { status: 503 }
+      )
+    }
+
     let existingQuotations: Quotation[] = []
-    if (hasFirebaseConfig()) {
+    if (firebaseEnabled) {
       try {
-        const snap = await getDocs(collection(db, 'quotations'))
-        existingQuotations = snap.docs.map(d => ({ id: d.id, ...d.data() } as Quotation))
-      } catch {}
+        existingQuotations = await listFirestoreCollection<Quotation>('quotations')
+      } catch (readErr) {
+        if (!quotation.refNo) {
+          if (isServerlessRuntime()) {
+            return NextResponse.json(
+              { error: formatFirestoreErrorMessage('Firestore quotation read', readErr) },
+              { status: 500 }
+            )
+          }
+          existingQuotations = await readLocalJsonFile<Quotation[]>(QUOTATIONS_FILE, [])
+        }
+      }
     } else {
-      existingQuotations = await readLocalQuotations()
+      existingQuotations = await readLocalJsonFile<Quotation[]>(QUOTATIONS_FILE, [])
     }
 
     // Generate reference number (starts from 216 offset to match quotation PDF)
@@ -90,26 +77,32 @@ export async function POST(req: NextRequest) {
     const generatedRefNo = quotation.refNo || String(nextRef)
     const quoteId = quotation.id || `quote-${Date.now()}`
 
-    const fullQuotation = {
+    const fullQuotation: Quotation = {
       ...quotation,
       id: quoteId,
       refNo: generatedRefNo,
-      createdAt: quotation.createdAt || new Date().toISOString()
+      createdAt: quotation.createdAt || new Date().toISOString(),
     }
 
-    if (hasFirebaseConfig()) {
+    if (firebaseEnabled) {
       try {
-        await setDoc(doc(db, 'quotations', quoteId), fullQuotation)
+        await setFirestoreDocument('quotations', quoteId, fullQuotation as Record<string, unknown>)
         return NextResponse.json({ success: true, quotation: fullQuotation })
       } catch (dbErr) {
-        console.warn("Firestore quotation save failed, falling back to local file:", dbErr)
+        console.warn('Firestore quotation save failed:', dbErr)
+        if (isServerlessRuntime()) {
+          return NextResponse.json(
+            { error: formatFirestoreErrorMessage('Firestore quotation save', dbErr) },
+            { status: 500 }
+          )
+        }
       }
     }
 
-    // Fallback: Save local files
-    const localQuotes = await readLocalQuotations()
+    // Local development fallback (never touches read-only /var/task on serverless)
+    const localQuotes = await readLocalJsonFile<Quotation[]>(QUOTATIONS_FILE, [])
     localQuotes.push(fullQuotation)
-    await writeLocalQuotations(localQuotes)
+    await writeLocalJsonFile(QUOTATIONS_FILE, localQuotes)
 
     return NextResponse.json({ success: true, quotation: fullQuotation })
   } catch (e) {

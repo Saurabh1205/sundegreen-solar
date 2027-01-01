@@ -1,12 +1,9 @@
-import { db } from './firebase'
 import {
-  collection,
-  getDocs,
-  doc,
-  getDoc,
-  query,
-  orderBy,
-} from 'firebase/firestore'
+  getFirestoreDocument,
+  hasAnyFirebaseConfig,
+  listFirestoreCollection,
+  readLocalJsonFile,
+} from './serverStorage'
 import type {
   Service,
   Project,
@@ -74,95 +71,76 @@ const fallbackBlogPosts: BlogPost[] = [
   { slug: 'net-metering-explained', title: 'Net Metering Explained', excerpt: 'Net metering basics for homeowners.', publishedAt: '2024-03-05' },
 ]
 
-// ─── LOCAL FILE FALLBACK HELPER ─────────────────────────────────────────────
-
-async function readLocalJson<T>(filename: string): Promise<T | null> {
-  try {
-    const { promises: fs } = await import('fs')
-    const path = await import('path')
-    const filePath = path.join(process.cwd(), 'data', filename)
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw) as T
-  } catch {
-    return null
-  }
-}
-
 // ─── FETCH FUNCTIONS ─────────────────────────────────────────────────────────
 
 export async function getSiteConfig(): Promise<SiteConfig> {
-  try {
-    const docRef = doc(db, 'siteConfig', 'main')
-    const snap = await getDoc(docRef)
-    if (snap.exists()) {
-      return { ...fallbackSiteConfig, ...snap.data() } as SiteConfig
-    }
-  } catch {}
-  const local = await readLocalJson<Partial<SiteConfig>>('siteConfig.json')
+  if (hasAnyFirebaseConfig()) {
+    try {
+      const remote = await getFirestoreDocument<Partial<SiteConfig>>('siteConfig', 'main')
+      if (remote) {
+        return { ...fallbackSiteConfig, ...remote } as SiteConfig
+      }
+    } catch {}
+  }
+  const local = await readLocalJsonFile<Partial<SiteConfig> | null>('siteConfig.json', null)
   if (local) {
     return { ...fallbackSiteConfig, ...local }
   }
   return fallbackSiteConfig
 }
 
+async function fetchCollectionWithFallback<T>(
+  collectionName: string,
+  filename: string,
+  fallback: T[],
+  order?: { field: string; direction: 'asc' | 'desc' }
+): Promise<T[]> {
+  if (hasAnyFirebaseConfig()) {
+    try {
+      const remote = await listFirestoreCollection<T>(collectionName, order)
+      if (remote.length > 0) return remote
+    } catch {}
+  }
+  const local = await readLocalJsonFile<T[]>(filename, [])
+  if (local.length > 0) return local
+  return fallback
+}
+
 export async function getServices(): Promise<Service[]> {
-  try {
-    const snap = await getDocs(collection(db, 'services'))
-    if (!snap.empty) {
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as Service))
-    }
-  } catch {}
-  const local = await readLocalJson<Service[]>('services.json')
-  if (local && local.length > 0) return local
-  return fallbackServices
+  return fetchCollectionWithFallback('services', 'services.json', fallbackServices)
 }
 
 export async function getProjects(): Promise<Project[]> {
-  try {
-    const snap = await getDocs(collection(db, 'projects'))
-    if (!snap.empty) {
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as Project))
-    }
-  } catch {}
-  const local = await readLocalJson<Project[]>('projects.json')
-  if (local && local.length > 0) return local
-  return fallbackProjects
+  return fetchCollectionWithFallback('projects', 'projects.json', fallbackProjects)
 }
 
 export async function getTestimonials(): Promise<Testimonial[]> {
-  try {
-    const snap = await getDocs(collection(db, 'testimonials'))
-    if (!snap.empty) {
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as Testimonial))
-    }
-  } catch {}
-  const local = await readLocalJson<Testimonial[]>('testimonials.json')
-  if (local && local.length > 0) return local
-  return fallbackTestimonials
+  return fetchCollectionWithFallback('testimonials', 'testimonials.json', fallbackTestimonials)
 }
 
 export async function getFAQs(): Promise<FAQItem[]> {
-  try {
-    const q = query(collection(db, 'faqs'), orderBy('order', 'asc'))
-    const snap = await getDocs(q)
-    if (!snap.empty) {
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as FAQItem))
-    }
-  } catch {}
-  const local = await readLocalJson<FAQItem[]>('faqs.json')
-  if (local && local.length > 0) return local
-  return fallbackFAQs
+  return fetchCollectionWithFallback('faqs', 'faqs.json', fallbackFAQs, {
+    field: 'order',
+    direction: 'asc',
+  })
 }
 
 export async function getBlogPosts(): Promise<BlogPost[]> {
-  try {
-    const q = query(collection(db, 'blogPosts'), orderBy('publishedAt', 'desc'))
-    const snap = await getDocs(q)
-    if (!snap.empty) {
-      return snap.docs.map(d => ({ slug: d.id, ...d.data() } as BlogPost))
-    }
-  } catch {}
-  const local = await readLocalJson<BlogPost[]>('blogPosts.json')
-  if (local && local.length > 0) return local
+  if (hasAnyFirebaseConfig()) {
+    try {
+      const remote = await listFirestoreCollection<BlogPost & { id?: string }>('blogPosts', {
+        field: 'publishedAt',
+        direction: 'desc',
+      })
+      if (remote.length > 0) {
+        return remote.map(({ id, ...post }) => ({
+          ...post,
+          slug: post.slug || id || '',
+        }))
+      }
+    } catch {}
+  }
+  const local = await readLocalJsonFile<BlogPost[]>('blogPosts.json', [])
+  if (local.length > 0) return local
   return fallbackBlogPosts
 }

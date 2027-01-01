@@ -1,23 +1,15 @@
-import { db } from '../../../lib/firebase'
-import { collection, addDoc, getDocs, query, orderBy, serverTimestamp, doc, updateDoc } from 'firebase/firestore'
-import { promises as fs } from 'fs'
-import path from 'path'
 import { ConsultationEntry } from '../../../types'
+import {
+  addFirestoreDocument,
+  getServerTimestampValue,
+  hasAnyFirebaseConfig,
+  listFirestoreCollection,
+  readLocalJsonFile,
+  updateFirestoreDocument,
+  writeLocalJsonFile,
+} from '../../../lib/serverStorage'
 
-function getDataFilePath() {
-  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    return path.join('/tmp', 'consultations.json')
-  }
-  return path.join(process.cwd(), 'data', 'consultations.json')
-}
-
-// Check if Firebase variables are set up
-const hasFirebaseConfig = () => {
-  return !!(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
-  )
-}
+const CONSULTATIONS_FILE = 'consultations.json'
 
 function calculateLeadPriority(billStr: string | null): string {
   if (!billStr) return 'Low Priority'
@@ -48,7 +40,7 @@ async function sendAutomaticWhatsAppReply(entry: Omit<ConsultationEntry, 'id'>) 
   const cleanPhone = entry.whatsapp.replace(/\D/g, '')
   const formattedPhone = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone
 
-  const messageText = 
+  const messageText =
 `☀️ Welcome ${entry.name} to Sundegreen Solar! ☀️
 
 Thank you for reaching out. Here is your customized rooftop solar estimate:
@@ -82,7 +74,7 @@ Thank you for reaching out. Here is your customized rooftop solar estimate:
 • Priority Level: ${entry.leadPriority}
 • Lead Source: ${entry.source}`
 
-  const isConfigured = (v?: string) => !!v && !v.includes('your_') && !v.includes('placeholder')
+  const isConfigured = (v?: string): v is string => !!v && !v.includes('your_') && !v.includes('placeholder')
 
   // 1. Meta WhatsApp Business Cloud API Integration
   const cloudToken = process.env.WHATSAPP_CLOUD_API_TOKEN
@@ -205,52 +197,29 @@ export async function POST(req: Request) {
     // Trigger Automatic WhatsApp Auto-Reply without any user interaction
     const autoReplyResult = await sendAutomaticWhatsAppReply(entryData)
 
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const firestorePromise = addDoc(collection(db, 'consultations'), {
+        const docId = await addFirestoreDocument('consultations', {
           ...entryData,
-          serverTime: serverTimestamp()
+          serverTime: getServerTimestampValue(),
         })
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-        )
-        const docRef = await Promise.race([firestorePromise, timeoutPromise])
-        return new Response(JSON.stringify({ ok: true, id: docRef.id, source: 'firestore', autoReply: autoReplyResult }), { status: 200 })
+        return new Response(JSON.stringify({ ok: true, id: docId, source: 'firestore', autoReply: autoReplyResult }), { status: 200 })
       } catch (dbErr) {
         const errMsg = dbErr instanceof Error ? dbErr.message : String(dbErr)
-        console.warn("Firestore save failed or timed out, falling back to local file storage:", errMsg)
+        console.warn('Firestore save failed or timed out, falling back to local file storage:', errMsg)
       }
     }
 
-    // Fallback: Local JSON file storage (resilient serverless-safe with zero HTTP 500 crash)
+    // Fallback: Local JSON file storage (uses /tmp on serverless, data/ locally)
     try {
-      const filePath = getDataFilePath()
-      const dataDir = path.dirname(filePath)
-
-      await fs.mkdir(dataDir, { recursive: true })
-
-      let existing: ConsultationEntry[] = []
-      try {
-        const raw = await fs.readFile(filePath, 'utf8')
-        existing = JSON.parse(raw || '[]')
-      } catch {
-        // Also try reading bundled seed file if /tmp file does not exist yet
-        try {
-          const seedPath = path.join(process.cwd(), 'data', 'consultations.json')
-          const seedRaw = await fs.readFile(seedPath, 'utf8')
-          existing = JSON.parse(seedRaw || '[]')
-        } catch {
-          existing = []
-        }
-      }
-
+      const existing = await readLocalJsonFile<ConsultationEntry[]>(CONSULTATIONS_FILE, [])
       const entry: ConsultationEntry = {
         id: Date.now(),
         ...entryData
       }
 
       existing.push(entry)
-      await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf8')
+      await writeLocalJsonFile(CONSULTATIONS_FILE, existing)
 
       return new Response(JSON.stringify({ ok: true, id: entry.id, source: 'localfile', autoReply: autoReplyResult }), { status: 200 })
     } catch (fsErr) {
@@ -270,42 +239,22 @@ export async function POST(req: Request) {
 
 export async function GET() {
   try {
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const q = query(collection(db, 'consultations'), orderBy('createdAt', 'desc'))
-        const fetchPromise = getDocs(q)
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore fetch timeout')), 3000)
-        )
-        const querySnapshot = await Promise.race([fetchPromise, timeoutPromise])
-        const data = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }))
+        const data = await listFirestoreCollection<ConsultationEntry>('consultations', {
+          field: 'createdAt',
+          direction: 'desc',
+        })
         return new Response(JSON.stringify(data), { status: 200 })
       } catch (dbErr) {
         const errMsg = dbErr instanceof Error ? dbErr.message : String(dbErr)
-        console.warn("Firestore fetch failed or timed out, falling back to local file:", errMsg)
+        console.warn('Firestore fetch failed or timed out, falling back to local file:', errMsg)
       }
     }
 
-    // Fallback: Local file load (read from /tmp or seed data)
-    let data: ConsultationEntry[] = []
-    try {
-      const filePath = getDataFilePath()
-      const raw = await fs.readFile(filePath, 'utf8')
-      data = JSON.parse(raw || '[]')
-    } catch {
-      try {
-        const seedPath = path.join(process.cwd(), 'data', 'consultations.json')
-        const seedRaw = await fs.readFile(seedPath, 'utf8')
-        data = JSON.parse(seedRaw || '[]')
-      } catch {
-        data = []
-      }
-    }
+    const data = await readLocalJsonFile<ConsultationEntry[]>(CONSULTATIONS_FILE, [])
     return new Response(JSON.stringify(data), { status: 200 })
-  } catch (e) {
+  } catch {
     return new Response(JSON.stringify([]), { status: 200 })
   }
 }
@@ -350,37 +299,25 @@ export async function PATCH(req: Request) {
       updateData.projectDetails = projectDetails
     }
 
-
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const docRef = doc(db, 'consultations', String(leadId))
-        const updatePromise = updateDoc(docRef, updateData)
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore update timeout')), 3000)
+        await updateFirestoreDocument(
+          'consultations',
+          String(leadId),
+          updateData as Record<string, unknown>
         )
-        await Promise.race([updatePromise, timeoutPromise])
         return new Response(JSON.stringify({ ok: true, source: 'firestore', data: updateData }), { status: 200 })
       } catch (dbErr) {
         const errMsg = dbErr instanceof Error ? dbErr.message : String(dbErr)
-        console.warn("Firestore update failed or timed out, falling back to local file storage:", errMsg)
+        console.warn('Firestore update failed or timed out, falling back to local file storage:', errMsg)
       }
     }
 
     // Fallback: Local JSON file storage update
     try {
-      const filePath = getDataFilePath()
-      let existing: ConsultationEntry[] = []
-      try {
-        const raw = await fs.readFile(filePath, 'utf8')
-        existing = JSON.parse(raw || '[]')
-      } catch {
-        try {
-          const seedPath = path.join(process.cwd(), 'data', 'consultations.json')
-          const seedRaw = await fs.readFile(seedPath, 'utf8')
-          existing = JSON.parse(seedRaw || '[]')
-        } catch {
-          return new Response(JSON.stringify({ error: 'Local data file not found' }), { status: 404 })
-        }
+      const existing = await readLocalJsonFile<ConsultationEntry[]>(CONSULTATIONS_FILE, [])
+      if (existing.length === 0) {
+        return new Response(JSON.stringify({ error: 'Local data file not found' }), { status: 404 })
       }
 
       const index = existing.findIndex(entry => String(entry.id) === String(leadId))
@@ -392,7 +329,7 @@ export async function PATCH(req: Request) {
         ...existing[index],
         ...updateData
       }
-      await fs.writeFile(filePath, JSON.stringify(existing, null, 2), 'utf8')
+      await writeLocalJsonFile(CONSULTATIONS_FILE, existing)
 
       return new Response(JSON.stringify({ ok: true, source: 'localfile', data: updateData }), { status: 200 })
     } catch (fsErr) {

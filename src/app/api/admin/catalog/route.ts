@@ -1,13 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '../../../../lib/firebase'
-import { collection, getDocs, doc, setDoc, deleteDoc } from 'firebase/firestore'
 import { CatalogItem } from '../../../../types'
-import { promises as fs } from 'fs'
-import path from 'path'
+import {
+  batchSetFirestoreDocuments,
+  deleteFirestoreDocument,
+  formatFirestoreErrorMessage,
+  getMissingFirebaseConfigError,
+  hasAnyFirebaseConfig,
+  isServerlessRuntime,
+  listFirestoreCollection,
+  readLocalJsonFile,
+  setFirestoreDocument,
+  writeLocalJsonFile,
+} from '../../../../lib/serverStorage'
 
 const ADMIN_PIN = process.env.ADMIN_IMPORT_PIN || 'sundegreen2024'
+const CATALOG_FILE = 'catalog.json'
 
-const defaultCatalog = [
+const defaultCatalog: CatalogItem[] = [
   { id: 'solar-panel', name: 'Solar Panel', hsn: '85414012', costPrice: 12000.00, rate: 14450.00, per: 'NOS', cgstRate: 2.5, sgstRate: 2.5 },
   { id: 'solar-inverter', name: 'SOLAR INVERTER', hsn: '85044090', costPrice: 9500.00, rate: 11950.00, per: 'NOS', cgstRate: 2.5, sgstRate: 2.5 },
   { id: 'base-plate', name: 'BASE PLATE', hsn: '72109010', costPrice: 200.00, rate: 260.00, per: 'KGS', cgstRate: 9.0, sgstRate: 9.0 },
@@ -21,71 +30,41 @@ const defaultCatalog = [
   { id: 'cable-dc-4mm', name: '4 SQ MM 2 CORE DC CABLE (POLYCAB)', hsn: '74130000', costPrice: 70.00, rate: 90.00, per: 'MTR', cgstRate: 9.0, sgstRate: 9.0 },
   { id: 'earthing-rod-chemical', name: 'Earthling Rod with Chemical Bag', hsn: '85359090', costPrice: 1400.00, rate: 1800.00, per: 'NOS', cgstRate: 9.0, sgstRate: 9.0 },
   { id: 'gi-structure-hot-dip', name: 'GI Structure Hot Dip', hsn: '73089090', costPrice: 12000.00, rate: 15000.00, per: 'SET', cgstRate: 9.0, sgstRate: 9.0 },
-  { id: 'electric-accessories', name: 'Electric Accessories', hsn: '85389090', costPrice: 1000.00, rate: 1500.00, per: 'SET', cgstRate: 9.0, sgstRate: 9.0 }
+  { id: 'electric-accessories', name: 'Electric Accessories', hsn: '85389090', costPrice: 1000.00, rate: 1500.00, per: 'SET', cgstRate: 9.0, sgstRate: 9.0 },
 ]
 
-const hasFirebaseConfig = () => {
-  return !!(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID !== "sundegreen-solar"
-  )
-}
-
-// Helper to load catalog from JSON fallback
 async function readLocalCatalog(): Promise<CatalogItem[]> {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'catalog.json')
-  try {
-    await fs.mkdir(dataDir, { recursive: true })
-    const raw = await fs.readFile(filePath, 'utf8')
-    const parsed = JSON.parse(raw || '[]')
-    if (parsed.length === 0) {
-      await fs.writeFile(filePath, JSON.stringify(defaultCatalog, null, 2), 'utf8')
-      return defaultCatalog
-    }
+  const parsed = await readLocalJsonFile<CatalogItem[]>(CATALOG_FILE, [])
+  if (parsed.length > 0) {
     return parsed
-  } catch (e) {
-    try {
-      await fs.writeFile(filePath, JSON.stringify(defaultCatalog, null, 2), 'utf8')
-    } catch {}
-    return defaultCatalog
   }
-}
-
-// Helper to write catalog to JSON fallback
-async function writeLocalCatalog(data: CatalogItem[]) {
-  const dataDir = path.join(process.cwd(), 'data')
-  const filePath = path.join(dataDir, 'catalog.json')
-  await fs.mkdir(dataDir, { recursive: true })
-  await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8')
+  if (!isServerlessRuntime()) {
+    try {
+      await writeLocalJsonFile(CATALOG_FILE, defaultCatalog)
+    } catch {}
+  }
+  return defaultCatalog
 }
 
 export async function GET() {
   try {
-    if (hasFirebaseConfig()) {
+    if (hasAnyFirebaseConfig()) {
       try {
-        const fetchPromise = getDocs(collection(db, 'catalog'))
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore catalog fetch timeout')), 3000)
-        )
-        const querySnapshot = await Promise.race([fetchPromise, timeoutPromise])
-        
-        if (querySnapshot.empty) {
-          // If Firestore is empty, pre-populate it with defaults
-          for (const item of defaultCatalog) {
-            await setDoc(doc(db, 'catalog', item.id), item)
+        const items = await listFirestoreCollection<CatalogItem>('catalog')
+        if (items.length === 0) {
+          try {
+            await batchSetFirestoreDocuments(
+              'catalog',
+              defaultCatalog.map(item => ({ id: item.id, data: item as Record<string, unknown> }))
+            )
+          } catch (seedErr) {
+            console.warn('Firestore default catalog seed skipped:', seedErr)
           }
           return NextResponse.json(defaultCatalog)
         }
-
-        const items = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        }))
         return NextResponse.json(items)
       } catch (dbErr) {
-        console.warn("Firestore catalog fetch failed or timed out, falling back to local file:", dbErr)
+        console.warn('Firestore catalog fetch failed or timed out, falling back to local file:', dbErr)
       }
     }
 
@@ -109,26 +88,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing item data' }, { status: 400 })
     }
 
+    const firebaseEnabled = hasAnyFirebaseConfig()
+    if (!firebaseEnabled && isServerlessRuntime()) {
+      return NextResponse.json(
+        { error: getMissingFirebaseConfigError('catalog items') },
+        { status: 503 }
+      )
+    }
+
     const itemId = item.id || item.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
-    const updatedItem = {
+    const updatedItem: CatalogItem = {
       ...item,
       id: itemId,
       costPrice: Number(item.costPrice) || 0,
       rate: Number(item.rate) || 0,
       cgstRate: Number(item.cgstRate) || 0,
-      sgstRate: Number(item.sgstRate) || 0
+      sgstRate: Number(item.sgstRate) || 0,
     }
 
-    if (hasFirebaseConfig()) {
+    if (firebaseEnabled) {
       try {
-        const savePromise = setDoc(doc(db, 'catalog', itemId), updatedItem, { merge: true })
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore catalog write timeout')), 3000)
-        )
-        await Promise.race([savePromise, timeoutPromise])
+        await setFirestoreDocument('catalog', itemId, updatedItem as Record<string, unknown>, true)
         return NextResponse.json({ success: true, item: updatedItem })
       } catch (dbErr) {
-        console.warn("Firestore catalog save failed, falling back to local file:", dbErr)
+        console.warn('Firestore catalog save failed:', dbErr)
+        if (isServerlessRuntime()) {
+          return NextResponse.json(
+            { error: formatFirestoreErrorMessage('Firestore catalog save', dbErr) },
+            { status: 500 }
+          )
+        }
       }
     }
 
@@ -139,7 +128,7 @@ export async function POST(req: NextRequest) {
     } else {
       items.push(updatedItem)
     }
-    await writeLocalCatalog(items)
+    await writeLocalJsonFile(CATALOG_FILE, items)
 
     return NextResponse.json({ success: true, item: updatedItem })
   } catch (e) {
@@ -161,22 +150,32 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Missing item ID' }, { status: 400 })
     }
 
-    if (hasFirebaseConfig()) {
+    const firebaseEnabled = hasAnyFirebaseConfig()
+    if (!firebaseEnabled && isServerlessRuntime()) {
+      return NextResponse.json(
+        { error: getMissingFirebaseConfigError('catalog items') },
+        { status: 503 }
+      )
+    }
+
+    if (firebaseEnabled) {
       try {
-        const deletePromise = deleteDoc(doc(db, 'catalog', itemId))
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Firestore catalog delete timeout')), 3000)
-        )
-        await Promise.race([deletePromise, timeoutPromise])
+        await deleteFirestoreDocument('catalog', itemId)
         return NextResponse.json({ success: true })
       } catch (dbErr) {
-        console.warn("Firestore catalog delete failed, falling back to local file:", dbErr)
+        console.warn('Firestore catalog delete failed:', dbErr)
+        if (isServerlessRuntime()) {
+          return NextResponse.json(
+            { error: formatFirestoreErrorMessage('Firestore catalog delete', dbErr) },
+            { status: 500 }
+          )
+        }
       }
     }
 
     const items = await readLocalCatalog()
     const filtered = items.filter(i => i.id !== itemId)
-    await writeLocalCatalog(filtered)
+    await writeLocalJsonFile(CATALOG_FILE, filtered)
 
     return NextResponse.json({ success: true })
   } catch (e) {

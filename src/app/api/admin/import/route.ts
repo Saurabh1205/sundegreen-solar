@@ -1,38 +1,51 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '../../../../lib/firebase'
-import { doc, setDoc, writeBatch } from 'firebase/firestore'
-import { promises as fs } from 'fs'
-import path from 'path'
+import {
+  batchSetFirestoreDocuments,
+  formatFirestoreErrorMessage,
+  getMissingFirebaseConfigError,
+  hasAnyFirebaseConfig,
+  isServerlessRuntime,
+  readLocalJsonFile,
+  setFirestoreDocument,
+  writeLocalJsonFile,
+} from '../../../../lib/serverStorage'
 
 const ADMIN_PIN = process.env.ADMIN_IMPORT_PIN || 'sundegreen2024'
 
-const hasFirebaseConfig = () => {
-  return !!(
-    process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID &&
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID !== "sundegreen-solar"
-  )
-}
+type ImportResultEntry = { success: boolean; count: number; error?: string }
 
-async function saveLocalJson(filename: string, content: unknown) {
-  try {
-    const dataDir = path.join(process.cwd(), 'data')
-    await fs.mkdir(dataDir, { recursive: true })
-    const filePath = path.join(dataDir, filename)
-    await fs.writeFile(filePath, JSON.stringify(content, null, 2), 'utf8')
-  } catch (err) {
-    console.error(`Failed to save local JSON ${filename}:`, err)
+async function saveCollectionImport(
+  collectionName: string,
+  filename: string,
+  items: Array<Record<string, unknown>>,
+  getDocId: (item: Record<string, unknown>) => string
+): Promise<ImportResultEntry> {
+  const firebaseEnabled = hasAnyFirebaseConfig()
+  if (firebaseEnabled) {
+    try {
+      await batchSetFirestoreDocuments(
+        collectionName,
+        items.map(item => ({ id: getDocId(item), data: item })),
+        true
+      )
+      if (!isServerlessRuntime()) {
+        await writeLocalJsonFile(filename, items)
+      }
+      return { success: true, count: items.length }
+    } catch (dbErr) {
+      console.warn(`Firestore ${collectionName} write failed:`, dbErr)
+      if (isServerlessRuntime()) {
+        return {
+          success: false,
+          count: 0,
+          error: formatFirestoreErrorMessage(`Firestore ${collectionName} import`, dbErr),
+        }
+      }
+    }
   }
-}
 
-async function readLocalJson(filename: string): Promise<Record<string, unknown> | null> {
-  try {
-    const filePath = path.join(process.cwd(), 'data', filename)
-    const raw = await fs.readFile(filePath, 'utf8')
-    return JSON.parse(raw)
-  } catch {
-    return null
-  }
+  await writeLocalJsonFile(filename, items)
+  return { success: true, count: items.length }
 }
 
 export async function POST(req: NextRequest) {
@@ -44,158 +57,102 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid PIN' }, { status: 401 })
     }
 
-    const results: Record<string, { success: boolean; count: number; error?: string }> = {}
+    const firebaseEnabled = hasAnyFirebaseConfig()
+    if (!firebaseEnabled && isServerlessRuntime()) {
+      return NextResponse.json(
+        { error: getMissingFirebaseConfigError('imported site content') },
+        { status: 503 }
+      )
+    }
 
-    // ── siteConfig ──────────────────────────────────────────────────────────
+    const results: Record<string, ImportResultEntry> = {}
+
     if (data.siteConfig) {
       let saved = false
-      if (hasFirebaseConfig()) {
+      let errorMsg: string | undefined
+      if (firebaseEnabled) {
         try {
-          const savePromise = setDoc(doc(db, 'siteConfig', 'main'), data.siteConfig, { merge: true })
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([savePromise, timeoutPromise])
+          await setFirestoreDocument('siteConfig', 'main', data.siteConfig as Record<string, unknown>, true)
           saved = true
         } catch (e) {
-          console.warn("Firestore siteConfig write failed, falling back to local storage:", e)
+          console.warn('Firestore siteConfig write failed:', e)
+          errorMsg = formatFirestoreErrorMessage('Firestore siteConfig import', e)
         }
       }
-      await saveLocalJson('siteConfig.json', data.siteConfig)
-      results.siteConfig = { success: true, count: 1 }
+      if (!isServerlessRuntime()) {
+        await writeLocalJsonFile('siteConfig.json', data.siteConfig)
+        saved = true
+      }
+      results.siteConfig = saved
+        ? { success: true, count: 1 }
+        : { success: false, count: 0, error: errorMsg }
     }
 
-    // ── stats (stored inside siteConfig) ────────────────────────────────────
     if (data.stats) {
-      if (hasFirebaseConfig()) {
+      let saved = false
+      let errorMsg: string | undefined
+      if (firebaseEnabled) {
         try {
-          const savePromise = setDoc(doc(db, 'siteConfig', 'main'), { stats: data.stats }, { merge: true })
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([savePromise, timeoutPromise])
+          await setFirestoreDocument('siteConfig', 'main', { stats: data.stats }, true)
+          saved = true
         } catch (e) {
-          console.warn("Firestore stats write failed, falling back to local storage:", e)
+          console.warn('Firestore stats write failed:', e)
+          errorMsg = formatFirestoreErrorMessage('Firestore stats import', e)
         }
       }
-      const existing = (await readLocalJson('siteConfig.json')) || {}
-      await saveLocalJson('siteConfig.json', { ...existing, stats: data.stats })
-      results.stats = { success: true, count: data.stats.length }
+      if (!isServerlessRuntime()) {
+        const existing = await readLocalJsonFile<Record<string, unknown>>('siteConfig.json', {})
+        await writeLocalJsonFile('siteConfig.json', { ...existing, stats: data.stats })
+        saved = true
+      }
+      results.stats = saved
+        ? { success: true, count: data.stats.length }
+        : { success: false, count: 0, error: errorMsg }
     }
 
-    // ── services ─────────────────────────────────────────────────────────────
     if (data.services?.length) {
-      if (hasFirebaseConfig()) {
-        try {
-          const batch = writeBatch(db)
-          data.services.forEach((item: Record<string, unknown>) => {
-            const id = String(item.id || item.title)
-            const ref = doc(db, 'services', id)
-            batch.set(ref, item, { merge: true })
-          })
-          const commitPromise = batch.commit()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([commitPromise, timeoutPromise])
-        } catch (e) {
-          console.warn("Firestore services write failed, falling back to local storage:", e)
-        }
-      }
-      await saveLocalJson('services.json', data.services)
-      results.services = { success: true, count: data.services.length }
+      results.services = await saveCollectionImport(
+        'services',
+        'services.json',
+        data.services,
+        item => String(item.id || item.title)
+      )
     }
 
-    // ── projects ─────────────────────────────────────────────────────────────
     if (data.projects?.length) {
-      if (hasFirebaseConfig()) {
-        try {
-          const batch = writeBatch(db)
-          data.projects.forEach((item: Record<string, unknown>) => {
-            const id = String(item.id || item.title)
-            const ref = doc(db, 'projects', id)
-            batch.set(ref, item, { merge: true })
-          })
-          const commitPromise = batch.commit()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([commitPromise, timeoutPromise])
-        } catch (e) {
-          console.warn("Firestore projects write failed, falling back to local storage:", e)
-        }
-      }
-      await saveLocalJson('projects.json', data.projects)
-      results.projects = { success: true, count: data.projects.length }
+      results.projects = await saveCollectionImport(
+        'projects',
+        'projects.json',
+        data.projects,
+        item => String(item.id || item.title)
+      )
     }
 
-    // ── testimonials ─────────────────────────────────────────────────────────
     if (data.testimonials?.length) {
-      if (hasFirebaseConfig()) {
-        try {
-          const batch = writeBatch(db)
-          data.testimonials.forEach((item: Record<string, unknown>) => {
-            const id = String(item.id || item.name)
-            const ref = doc(db, 'testimonials', id)
-            batch.set(ref, item, { merge: true })
-          })
-          const commitPromise = batch.commit()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([commitPromise, timeoutPromise])
-        } catch (e) {
-          console.warn("Firestore testimonials write failed, falling back to local storage:", e)
-        }
-      }
-      await saveLocalJson('testimonials.json', data.testimonials)
-      results.testimonials = { success: true, count: data.testimonials.length }
+      results.testimonials = await saveCollectionImport(
+        'testimonials',
+        'testimonials.json',
+        data.testimonials,
+        item => String(item.id || item.name)
+      )
     }
 
-    // ── faqs ─────────────────────────────────────────────────────────────────
     if (data.faqs?.length) {
-      if (hasFirebaseConfig()) {
-        try {
-          const batch = writeBatch(db)
-          data.faqs.forEach((item: Record<string, unknown>) => {
-            const id = String(item.id || item.order)
-            const ref = doc(db, 'faqs', id)
-            batch.set(ref, item, { merge: true })
-          })
-          const commitPromise = batch.commit()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([commitPromise, timeoutPromise])
-        } catch (e) {
-          console.warn("Firestore faqs write failed, falling back to local storage:", e)
-        }
-      }
-      await saveLocalJson('faqs.json', data.faqs)
-      results.faqs = { success: true, count: data.faqs.length }
+      results.faqs = await saveCollectionImport(
+        'faqs',
+        'faqs.json',
+        data.faqs,
+        item => String(item.id || item.order)
+      )
     }
 
-    // ── blogPosts ─────────────────────────────────────────────────────────────
     if (data.blogPosts?.length) {
-      if (hasFirebaseConfig()) {
-        try {
-          const batch = writeBatch(db)
-          data.blogPosts.forEach((item: Record<string, unknown>) => {
-            const id = String(item.slug || item.title)
-            const ref = doc(db, 'blogPosts', id)
-            batch.set(ref, item, { merge: true })
-          })
-          const commitPromise = batch.commit()
-          const timeoutPromise = new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Firestore write timeout')), 3000)
-          )
-          await Promise.race([commitPromise, timeoutPromise])
-        } catch (e) {
-          console.warn("Firestore blogPosts write failed, falling back to local storage:", e)
-        }
-      }
-      await saveLocalJson('blogPosts.json', data.blogPosts)
-      results.blogPosts = { success: true, count: data.blogPosts.length }
+      results.blogPosts = await saveCollectionImport(
+        'blogPosts',
+        'blogPosts.json',
+        data.blogPosts,
+        item => String(item.slug || item.title)
+      )
     }
 
     return NextResponse.json({ success: true, results })
@@ -203,4 +160,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: String(e) }, { status: 500 })
   }
 }
-
