@@ -3,6 +3,7 @@ import { ReactNode } from 'react'
 import Navbar from '../components/Navbar'
 import Footer from '../components/Footer'
 import FloatingWhatsApp from '../components/FloatingWhatsApp'
+import PublicOnly from '../components/PublicOnly'
 import { localBusinessSchema, faqSchema, websiteSchema } from '../lib/schema'
 import type { Metadata, Viewport } from 'next'
 
@@ -125,7 +126,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <Navbar />
         {children}
         <FloatingWhatsApp />
-        <Footer />
+        <PublicOnly>
+          <Footer />
+        </PublicOnly>
       </body>
     </html>
   )

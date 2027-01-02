@@ -11,6 +11,9 @@ export default function Navbar() {
 
   const isHome = pathname === '/'
   const isAdminRoute = pathname?.startsWith('/admin') ?? false
+  const isAdminDocRoute =
+    (pathname?.startsWith('/admin/quotation') ?? false) ||
+    (pathname?.startsWith('/admin/invoice') ?? false)
   const shouldShowSolid = !isHome || isScrolled
 
   useEffect(() => {
@@ -20,6 +23,8 @@ export default function Navbar() {
     window.addEventListener('scroll', handleScroll)
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
+
+  if (isAdminDocRoute) return null
 
   return (
     <header className={`${isAdminRoute ? 'relative bg-white shadow-sm' : `fixed top-0 left-0 right-0 ${shouldShowSolid ? 'bg-white shadow-md' : 'bg-transparent shadow-none'}`} w-full z-40 transition-all duration-300 print:hidden`}>
